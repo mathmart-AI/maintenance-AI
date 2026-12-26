@@ -1655,7 +1655,7 @@ fn diagnostics(app: &App) -> View<'_> {
         ))
         .width(Fill)
     };
-    column![
+    let body = column![
         heading(
             "Diagnostics",
             "Examiner le PC, comprendre les alertes et choisir la suite."
@@ -1708,8 +1708,27 @@ fn diagnostics(app: &App) -> View<'_> {
         ]
         .spacing(12),
     ]
-    .spacing(14)
-    .into()
+    .spacing(14);
+    #[cfg(not(feature = "store"))]
+    let body =
+        body.push(
+            row![
+        panel(
+            "Réseau local",
+            "Liaisons actives, trafic et erreurs en une seconde. Aucun test sur Internet.".into(),
+            "Mesurer les liaisons",
+            Job::Network
+        ),
+        panel(
+            "Prise en charge de Windows",
+            "Édition, build, fin du support et indices sur les mises à jour étendues (ESU).".into(),
+            "Vérifier le support",
+            Job::Lifecycle
+        ),
+    ]
+            .spacing(12),
+        );
+    body.into()
 }
 
 fn diagnostic_results<'a>(app: &'a App, entry: &'a Entry) -> View<'a> {
@@ -1735,8 +1754,21 @@ fn diagnostic_results<'a>(app: &'a App, entry: &'a Entry) -> View<'a> {
             ));
         }
     }
+    let primary = action("Tout corriger", app.idle().then_some(Message::Repair), true);
+    #[cfg(not(feature = "store"))]
+    let primary = if entry.task == Job::Network.title() {
+        launch(app, "Mesurer à nouveau", Job::Network, true)
+    } else if entry.task == Job::Lifecycle.title() {
+        action(
+            "Voir les mises à jour",
+            app.idle().then_some(Message::Go(Page::Updates)),
+            true,
+        )
+    } else {
+        primary
+    };
     let actions = row![
-        action("Tout corriger", app.idle().then_some(Message::Repair), true),
+        primary,
         action(
             "Nouveau diagnostic",
             app.idle().then_some(Message::DiagnosticsMenu),

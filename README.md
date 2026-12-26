@@ -67,7 +67,9 @@ Après confirmation, Sentinel contrôle le redémarrage et le stockage, actualis
 
 ## Diagnostics avancés
 
-Le **diagnostic complet** réunit l’audit de sécurité avancé, le registre, les performances, les événements récents et l’état des volumes. Les quatre contrôles ciblés restent disponibles séparément. Le diagnostic ne lance ni mise à jour, ni antivirus, ni réparation.
+Le **diagnostic complet** réunit l’audit de sécurité avancé, le registre, les performances, les événements récents et l’état des volumes. Les contrôles ciblés restent disponibles séparément. Le diagnostic ne lance ni mise à jour, ni antivirus, ni réparation.
+
+En développement pour l’édition GitHub 6.3 : [réseau local et calendrier de support Windows](docs/reseau-support.md) en lecture seule, séparément ou dans le diagnostic complet. Pas de test de débit Internet, pas de validation de licence.
 
 - **Registre** : 53 valeurs de sécurité et 12 de performance. Les stratégies absentes, illisibles et hors format sont distinguées. Aucune suppression générale de clés. Le volet **Profils → Options de maintenance** permet d’afficher les extensions et de désactiver la lecture automatique, avec sauvegarde et restauration séparées.
 - **Sécurité** : contrôles de Defender, des trois profils de pare-feu, du TPM, du chiffrement et des protections Windows. Une ancienne détection n’est pas assimilée à une menace active.
