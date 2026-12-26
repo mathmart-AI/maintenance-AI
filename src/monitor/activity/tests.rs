@@ -530,3 +530,46 @@ fn replay_measurements() {
         "Replay: 20160 samples, {temp_count} temperatures, {writes} saves; 672 slots; expected peak recovered."
     );
 }
+
+#[test]
+fn shared_local_folder_does_not_mix_activity_records_reports_or_support_zip() {
+    use crate::{history, model::ResultSet, support::Preview, timeline::Timeline};
+    use std::{fs, io::Read};
+    let temp = tempfile::tempdir().unwrap();
+    let local = scratch_dir(&temp);
+    let parent = history::directory(&local).unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    let entry = history::Entry::from_result("Profil de jeu", &ResultSet::default());
+    history::record(&parent, &entry).unwrap();
+    let mut b = record(now.unix_timestamp(), 5000, 44., 8, 22);
+    let secret = "profil-prive-12345.exe";
+    let mut app = b.apps.remove("jeu.exe").unwrap();
+    app.name = secret.into();
+    b.apps.insert(secret.into(), app);
+    archive::save(&local, &b).unwrap();
+    assert!(
+        archive::load(&local, now.unix_timestamp())
+            .unwrap()
+            .journal
+            .summary(now.unix_timestamp(), Period::Week)
+            .apps
+            .contains_key(secret)
+    );
+    let reports = history::read(&parent).unwrap();
+    assert_eq!(reports.len(), 1);
+    let preview = Preview::from_period(&Timeline::default(), &reports).unwrap();
+    let target = preview.save(&parent).unwrap();
+    let raw = fs::read(&target).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&raw)).unwrap();
+    assert_eq!(zip.len(), 1);
+    let mut txt = String::new();
+    zip.by_name("diagnostic.txt")
+        .unwrap()
+        .read_to_string(&mut txt)
+        .unwrap();
+    assert_eq!(txt, preview.text());
+    assert!(!txt.contains(secret));
+    archive::clear(&local).unwrap();
+    assert_eq!(history::read(&parent).unwrap().len(), 1);
+    assert_eq!(fs::read(&target).unwrap(), raw);
+}
