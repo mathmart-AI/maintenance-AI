@@ -62,6 +62,13 @@ jobs:
           $code = $LASTEXITCODE
           $result | Write-Output
           if ($code -ne 0 -or -not ($result -match 'test result: ok\. 1 passed;')) { throw 'Monitor test missing or failed' }
+      - name: Rejouer une semaine de mesures synthétiques sur disque
+        timeout-minutes: 5
+        run: |
+          $result = cargo test --locked -- monitor::activity::tests::weekly_stress monitor::activity::tests::replay_measurements --ignored --nocapture --test-threads=1
+          $code = $LASTEXITCODE
+          $result | Write-Output
+          if ($code -ne 0 -or -not ($result -match 'test result: ok\. 2 passed;')) { throw 'Synthetic week tests missing or failed' }
       - name: Inventaire et produit MSI témoin sur machine jetable
         timeout-minutes: 5
         env:
