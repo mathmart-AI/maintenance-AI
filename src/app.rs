@@ -329,7 +329,14 @@ fn work(
     if matches!(job, Job::Admin(AdminTask::Diagnostics)) {
         // HKCU must be read by the interactive account, even when UAC accepted
         // a different administrator's credentials. Never forward its backup.
-        for extra in [Job::Tuning, Job::Registry] {
+        for extra in [
+            Job::Tuning,
+            Job::Registry,
+            #[cfg(not(feature = "store"))]
+            Job::Network,
+            #[cfg(not(feature = "store"))]
+            Job::Lifecycle,
+        ] {
             match crate::windows::execute(&extra, progress) {
                 Ok(more) => result.include_diagnostic(more),
                 Err(e) => result.error(extra.title(), e),

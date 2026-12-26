@@ -2,6 +2,8 @@
 #[cfg(not(test))]
 pub(crate) mod appearance;
 pub(crate) mod apps;
+#[cfg(not(feature = "store"))]
+mod connectivity;
 mod drivers;
 mod elevation;
 mod events;
@@ -385,6 +387,16 @@ pub fn execute_with_holds(
                 Err(e) => out.error(job.title(), e),
             }
             startup::inspect(&mut out, progress);
+        }
+        #[cfg(not(feature = "store"))]
+        Job::Network => {
+            progress("Mesure des liaisons locales sur une seconde".into());
+            connectivity::network(&mut out);
+        }
+        #[cfg(not(feature = "store"))]
+        Job::Lifecycle => {
+            progress("Édition, build et calendrier Windows".into());
+            connectivity::support(&mut out);
         }
         Job::Registry => {
             progress("Stratégies de sécurité et préférences du compte".into());
