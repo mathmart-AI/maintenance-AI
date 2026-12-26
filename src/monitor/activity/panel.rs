@@ -10,6 +10,8 @@ pub enum Action {
     Peak(Option<usize>),
     Window(i64),
     Query(String),
+    Focus(String),
+    Basis(Basis),
     Sort(Sort),
     ShowAll,
     Start,
@@ -57,6 +59,8 @@ pub struct Tracker {
     pub peak: Option<usize>,
     pub selected_slot: Option<i64>,
     pub query: String,
+    pub exact: bool,
+    pub basis: Basis,
     pub leaders: Vec<Option<Leader>>,
     pub sort: Sort,
     pub show_all: bool,
@@ -114,6 +118,15 @@ fn now() -> i64 {
     time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
+// A 30 s tick can arrive a few ms "early" if iced spent longer handling
+// the previous one. Waiting for the next tick would halve the sample rate.
+fn due(previous: Option<Instant>, current: Instant, seconds: u64) -> bool {
+    previous.is_none_or(|t| {
+        current.saturating_duration_since(t) + std::time::Duration::from_millis(250)
+            >= std::time::Duration::from_secs(seconds)
+    })
+}
+
 impl Tracker {
     // Resolve the account folder on the file worker, never on the iced thread.
     // Tests have no access to the user's real history.
@@ -156,9 +169,14 @@ impl Tracker {
     }
 
     fn update_leaders(&mut self, utc: i64) {
-        self.leaders = self
-            .journal
-            .leaders(utc, self.period, self.sort, &self.query);
+        self.leaders = self.journal.leaders(
+            utc,
+            self.period,
+            self.sort,
+            self.basis,
+            &self.query,
+            self.exact,
+        );
         if self
             .selected_slot
             .is_some_and(|s| !self.leaders.iter().flatten().any(|l| l.start == s))
@@ -304,29 +322,22 @@ impl Tracker {
 
     fn poll(&mut self) -> Task<Message> {
         let mut tasks = Vec::new();
-        if self.enabled && self.last_write.is_none_or(|t| t.elapsed().as_secs() >= 60) {
+        let current = Instant::now();
+        if self.enabled && due(self.last_write, current, 60) {
             tasks.push(self.save());
         }
         #[cfg(windows)]
         if self.native_readers() {
             use crate::windows::monitor::activity;
             let seconds = if self.visible && self.expanded { 5 } else { 30 };
-            if !self.reading_apps
-                && self
-                    .last_apps_request
-                    .is_none_or(|t| t.elapsed().as_secs() >= seconds)
-            {
+            if !self.reading_apps && due(self.last_apps_request, current, seconds) {
                 self.reading_apps = true;
                 let id = Capture::start(self.generation);
                 self.last_apps_request = Some(id.at);
                 tasks.push(self.processes(id));
             }
 
-            if !self.reading_heat
-                && self
-                    .last_heat_request
-                    .is_none_or(|t| t.elapsed().as_secs() >= 60)
-            {
+            if !self.reading_heat && due(self.last_heat_request, current, 60) {
                 self.reading_heat = true;
                 let id = Capture::start(self.generation);
                 self.last_heat_request = Some(id.at);
@@ -415,6 +426,7 @@ impl Tracker {
                 if ok {
                     self.error = None;
                     self.query.clear();
+                    self.exact = false;
                     self.leaders.clear();
                     self.summary = Bucket::default();
                     self.trend.clear();
@@ -503,6 +515,20 @@ impl Tracker {
             }
             Query(q) => {
                 self.query = q.chars().filter(|c| !c.is_control()).take(128).collect();
+                self.exact = false;
+                self.update_leaders(utc);
+            }
+            Focus(name) => {
+                if valid_name(&name) && self.rows().iter().any(|r| r.name == name) {
+                    self.query = name;
+                    self.exact = true;
+                    self.peak = None;
+                    self.selected_slot = None;
+                    self.update_leaders(utc);
+                }
+            }
+            Basis(basis) => {
+                self.basis = basis;
                 self.update_leaders(utc);
             }
             ShowAll => self.show_all = !self.show_all,
@@ -611,6 +637,31 @@ mod tests {
             ..Default::default()
         }))
     }
+    #[test]
+    fn scheduler_jitter_does_not_skip_an_entire_background_tick() {
+        let start = Instant::now();
+        assert!(due(None, start, 30));
+        for seconds in [5, 30, 60] {
+            let expected = start + Duration::from_secs(seconds);
+            assert!(!due(
+                Some(start),
+                expected - Duration::from_secs(1),
+                seconds
+            ));
+            assert!(due(
+                Some(start),
+                expected - Duration::from_millis(35),
+                seconds
+            ));
+            assert!(due(
+                Some(start),
+                expected + Duration::from_secs(600),
+                seconds
+            ));
+            assert!(!due(Some(expected), expected, seconds));
+        }
+    }
+
     #[test]
     fn background_stop_resume_clock_shift_and_flush_before_close() {
         let mut t = Tracker {
@@ -787,6 +838,79 @@ mod tests {
         assert!(t.leaders.is_empty() && t.selected_window().is_none());
         let _ = t.update(Action::Cleared(true), false);
         assert!(t.query.is_empty() && t.summary.apps.is_empty() && !t.has_data());
+    }
+
+    #[test]
+    fn focus_exact_app_and_compare_its_impact_while_present() {
+        let utc = now() - SLOT;
+        let mut t = Tracker {
+            loaded: true,
+            expanded: true,
+            visible: true,
+            period: Period::Week,
+            ..Default::default()
+        };
+        let data = t.journal.current_at(utc, utc);
+        for n in 0..4 {
+            let mut apps = BTreeMap::new();
+            apps.insert(
+                "autrejeu.exe".into(),
+                Reading {
+                    name: "autreJeu.exe".into(),
+                    cpu: Some(30.),
+                    io: Some(1),
+                    ..Default::default()
+                },
+            );
+            if n < 2 {
+                apps.insert(
+                    "jeu.exe".into(),
+                    Reading {
+                        name: "Jeu.exe".into(),
+                        cpu: (n == 0).then_some(90.),
+                        gpu: (n == 1).then_some(60.),
+                        ram: Some(1000),
+                        io: Some(80),
+                        ..Default::default()
+                    },
+                );
+            }
+            data.observe(
+                &Sample {
+                    apps,
+                    elapsed_ms: 5000,
+                    limited: false,
+                },
+                utc,
+            );
+        }
+        t.refresh(now());
+        assert_eq!(t.rows()[0].name, "autreJeu.exe");
+        assert_eq!(t.rows()[1].cpu, Some(22.5));
+        assert_eq!(t.leaders.iter().flatten().next().unwrap().value, 30.);
+        let _ = t.update(Action::Basis(Basis::Present), true);
+        let game = &t.rows()[0];
+        assert_eq!(game.name, "Jeu.exe");
+        assert_eq!(
+            (game.cpu, game.gpu, game.ram, game.io),
+            (Some(90.), Some(60.), Some(1000), Some(160))
+        );
+        assert_eq!(t.rows()[1].gpu, None);
+        assert_eq!(t.leaders.iter().flatten().next().unwrap().value, 90.);
+        let _ = t.update(Action::Window(slot(utc)), true);
+        let _ = t.update(Action::Focus("unknown.exe".into()), true);
+        assert!(!t.exact && t.selected_window().is_some());
+        let _ = t.update(Action::Focus("Jeu.exe".into()), true);
+        assert!(t.exact && t.selected_window().is_none());
+        let _ = t.update(Action::Basis(Basis::Period), true);
+        assert_eq!(t.rows().len(), 1);
+        assert_eq!(t.rows()[0].ram, Some(500));
+        assert_eq!(t.leaders.iter().flatten().next().unwrap().value, 22.5);
+        let _ = t.update(Action::Sort(Sort::Io), true);
+        assert_eq!(t.leaders.iter().flatten().next().unwrap().value, 160.);
+        let _ = t.update(Action::Query("jeu.exe".into()), true);
+        assert!(!t.exact);
+        assert_eq!(t.rows().len(), 2);
     }
 
     #[test]

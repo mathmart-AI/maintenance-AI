@@ -349,11 +349,11 @@ fn activity_board_renders_and_switches_periods() {
         week.buckets.insert(current, b);
     }
     let end = START + WEEK - 1;
-    for (w, h) in [(880, 580), (1150, 1530)] {
+    for (w, h) in [(880, 580), (1150, 1620)] {
         let t = &mut app.monitor.activity;
         t.summary = week.summary(end, Period::Week);
         t.trend = week.trend(end, Period::Week);
-        t.leaders = week.leaders(end, Period::Week, Sort::Cpu, "");
+        t.leaders = week.leaders(end, Period::Week, Sort::Cpu, Basis::Period, "", false);
         let mut sim = iced_test::Simulator::with_size(
             iced::Settings::default(),
             iced::Size::new(w as f32, h as f32),
@@ -361,6 +361,7 @@ fn activity_board_renders_and_switches_periods() {
         );
         sim.find("Suivi 7 j actif").unwrap();
         sim.find("Voir le maximum").unwrap();
+        sim.find("Pendant l’exécution").unwrap();
         sim.find("navigateur.exe").unwrap();
         sim.find("Indisponible").unwrap();
         if let Some(dir) = &output {
@@ -372,11 +373,20 @@ fn activity_board_renders_and_switches_periods() {
                 );
             }
         }
+        if w == 1150 {
+            sim.click("Pendant l’exécution").unwrap();
+            sim.click("jeu.exe").unwrap();
+        }
         sim.click("24 h").unwrap();
         for m in sim.into_messages() {
             let _ = app.update(m);
         }
         assert_eq!(app.monitor.activity.period, Period::Day);
+        if w == 1150 {
+            assert_eq!(app.monitor.activity.basis, Basis::Present);
+            assert!(app.monitor.activity.exact);
+            assert_eq!(app.monitor.activity.query, "jeu.exe");
+        }
         app.monitor.activity.period = Period::Week;
     }
 }
