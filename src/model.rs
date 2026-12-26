@@ -216,6 +216,8 @@ pub enum Job {
     Tuning,
     Preference(crate::preferences::Change),
     ReadProfiles,
+    #[cfg(not(feature = "store"))]
+    ReadBackups,
     GameWindows,
     Play(Box<crate::profiles::session::Request>),
     Apply(Box<Plan>),
@@ -285,6 +287,8 @@ impl Job {
             Self::Tuning => "Diagnostic des performances",
             Self::Preference(change) => change.title(),
             Self::ReadProfiles => "Lecture des profils",
+            #[cfg(not(feature = "store"))]
+            Self::ReadBackups => "Lecture des sauvegardes",
             Self::GameWindows => "Fenêtres de jeu disponibles",
             Self::Play(_) => "Session de jeu temporaire",
             Self::Apply(p) => p.profile.name(),
@@ -292,6 +296,17 @@ impl Job {
             Self::PreviewCleanup => "Estimation du nettoyage",
             Self::Cleanup(_) => "Nettoyage des fichiers temporaires",
         }
+    }
+
+    pub fn transient(&self) -> bool {
+        #[cfg(not(feature = "store"))]
+        if matches!(self, Self::ReadBackups) {
+            return true;
+        }
+        matches!(
+            self,
+            Self::ReadProfiles | Self::GameWindows | Self::PreviewCleanup
+        )
     }
 
     pub fn confirm(&self) -> bool {

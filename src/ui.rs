@@ -2,6 +2,8 @@ mod caches;
 mod frames;
 mod monitor;
 mod programs;
+#[cfg(not(feature = "store"))]
+mod restore;
 mod startup;
 mod storage;
 use crate::{
@@ -1467,6 +1469,10 @@ fn protection(app: &App) -> View<'_> {
 }
 
 fn profiles(app: &App) -> View<'_> {
+    #[cfg(not(feature = "store"))]
+    if app.in_backups() {
+        return restore::view(app);
+    }
     let mut body = column![
         heading(
             "Profils d’optimisation",
@@ -1489,6 +1495,14 @@ fn profiles(app: &App) -> View<'_> {
         .spacing(10),
     ]
     .spacing(14);
+    #[cfg(not(feature = "store"))]
+    {
+        body = body.push(action(
+            "Centre de restauration",
+            app.idle().then_some(Message::Backups),
+            false,
+        ));
+    }
     let readings = app.last.get(&Page::Profiles);
     let mut prefs = column![
         label("Options de maintenance"),
