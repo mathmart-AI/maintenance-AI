@@ -1,3 +1,4 @@
+mod restore;
 mod session;
 use crate::{
     app::{App, Category, Message, Page},

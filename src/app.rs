@@ -93,6 +93,8 @@ pub enum Message {
     SaveSupport,
     CancelSupport,
     SetProfile(Profile),
+    #[cfg(not(feature = "store"))]
+    Backups,
     ToggleSession,
     SelectGame(crate::profiles::session::Game),
     StopGame,
@@ -181,6 +183,8 @@ pub struct App {
     pub selected_game: Option<crate::profiles::session::Game>,
     pub session_mode: bool,
     pub resume_profile: bool,
+    #[cfg(not(feature = "store"))]
+    pub show_backups: bool,
     close_after_game: bool,
     pub cleanup: Option<Preview>,
     pub store: Option<crate::components::Store>,
@@ -698,6 +702,17 @@ impl App {
         Task::none()
     }
 
+    pub fn in_backups(&self) -> bool {
+        #[cfg(not(feature = "store"))]
+        {
+            self.page == Page::Profiles && self.show_backups
+        }
+        #[cfg(feature = "store")]
+        {
+            false
+        }
+    }
+
     pub fn selected_profile(&self) -> Profile {
         self.profile.unwrap_or(Profile::Gaming)
     }
@@ -708,7 +723,7 @@ impl App {
         top()
     }
 
-    fn validate(&self, job: &Job) -> Result<(), String> {
+    pub(crate) fn validate(&self, job: &Job) -> Result<(), String> {
         if crate::store::ENABLED && !crate::store::job(job) {
             return Err(crate::store::READ_ONLY.into());
         }
@@ -722,8 +737,12 @@ impl App {
             admin.validate()?;
         }
         match job {
+            #[cfg(not(feature = "store"))]
+            Job::ReadBackups if !self.in_backups() => {
+                return Err("Ouvrez d’abord le centre de restauration.".into());
+            }
             Job::ChangeStartup(change)
-                if self.page != Page::Startup
+                if !(self.page == Page::Startup || (self.in_backups() && change.restore))
                     || !self
                         .startup_report
                         .as_ref()
@@ -798,7 +817,11 @@ impl App {
                 );
             }
             Job::Preference(change)
-                if self.page != Page::Profiles || !self.preferences.contains(change) =>
+                if self.page != Page::Profiles
+                    || !self.preferences.contains(change)
+                    || (self.in_backups()
+                        && (change.before.backup.is_none()
+                            || change.before.plan(change.setting)? != Some(*change))) =>
             {
                 return Err("Actualisez les préférences dans Profils.".into());
             }
@@ -838,7 +861,11 @@ impl App {
                     .environment
                     .as_ref()
                     .ok_or("Actualisez les réglages.")?;
-                if self.session_mode || env.plan(self.selected_profile())? != **plan {
+                if self.page != Page::Profiles
+                    || self.session_mode
+                    || (self.in_backups() && plan.profile != Profile::Restore)
+                    || env.plan(self.selected_profile())? != **plan
+                {
                     return Err("Aperçu obsolète.".into());
                 }
             }
@@ -947,6 +974,14 @@ impl App {
                 self.devices = None;
                 self.selected.clear();
             }
+            #[cfg(not(feature = "store"))]
+            Job::ReadBackups => {
+                self.environment = None;
+                self.preferences.clear();
+                self.startup_report = None;
+                self.games.clear();
+                self.selected_game = None;
+            }
             Job::ReadProfiles | Job::Apply(_) | Job::GameWindows | Job::Play(_) => {
                 self.environment = None;
                 self.games.clear();
@@ -957,12 +992,10 @@ impl App {
             _ => (),
         }
         let (send, stream) = mpsc::unbounded();
-        let archive = self.archive.clone().filter(|_| {
-            !matches!(
-                job,
-                Job::Connect | Job::ReadProfiles | Job::GameWindows | Job::PreviewCleanup
-            )
-        });
+        let archive = self
+            .archive
+            .clone()
+            .filter(|_| job != Job::Connect && !job.transient());
         let launch = std::thread::Builder::new()
             .name("sentinel-operation".into())
             .spawn(move || {
@@ -1096,6 +1129,10 @@ impl App {
         if matches!(job, Job::Play(_)) && result.environment.is_none() {
             self.resume_profile = true;
         }
+        #[cfg(not(feature = "store"))]
+        if matches!(job, Job::ReadBackups) {
+            self.preferences = std::mem::take(&mut result.preferences);
+        }
         if matches!(
             job,
             Job::ReadProfiles
@@ -1200,10 +1237,7 @@ impl App {
         self.started = None;
         self.previous_steps.clear();
         let entry = Entry::from_result(job.title(), &result);
-        if !matches!(
-            job,
-            Job::ReadProfiles | Job::GameWindows | Job::PreviewCleanup
-        ) {
+        if !job.transient() {
             self.remember(&entry);
         }
         if destination != self.page && self.notice.is_none() {
@@ -1566,6 +1600,14 @@ impl App {
                         Page::Devices if self.devices.is_none() => {
                             return self.start(Job::Inventory);
                         }
+                        #[cfg(not(feature = "store"))]
+                        Page::Profiles
+                            if self.show_backups
+                                && (self.startup_report.is_none()
+                                    || self.environment.is_none()) =>
+                        {
+                            return self.start(Job::ReadBackups);
+                        }
                         Page::Profiles if self.environment.is_none() => {
                             return self.start(Job::ReadProfiles);
                         }
@@ -1793,7 +1835,23 @@ impl App {
                     .collect();
                 return self.select_candidates(candidates);
             }
+            #[cfg(not(feature = "store"))]
+            Backups => {
+                if self.page == Page::Profiles && self.idle() {
+                    self.show_backups = !self.show_backups;
+                    if self.show_backups {
+                        self.session_mode = false;
+                        self.profile = Some(Profile::Restore);
+                        return self.start(Job::ReadBackups);
+                    }
+                    return top();
+                }
+            }
             SetProfile(p) => {
+                #[cfg(not(feature = "store"))]
+                {
+                    self.show_backups = false;
+                }
                 self.profile = Some(p);
                 if !p.game() {
                     self.session_mode = false;

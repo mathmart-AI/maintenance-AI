@@ -56,6 +56,12 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked
+      - name: Inventaire des sauvegardes du compte, en lecture seule
+        run: |
+          $result = cargo test --locked windows::tests::live_restore_inventory -- --exact --ignored --nocapture
+          $code = $LASTEXITCODE
+          $result | Write-Output
+          if ($code -ne 0 -or -not ($result -match 'test result: ok\. 1 passed;')) { throw 'Restore inventory test missing or failed' }
       - name: Moniteur matériel sur les compteurs Windows, en lecture seule
         run: |
           $result = cargo test --locked windows::monitor::tests::live_monitor -- --exact --ignored --nocapture
