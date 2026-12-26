@@ -211,6 +211,10 @@ pub enum Job {
     },
     Protection,
     Registry,
+    #[cfg(not(feature = "store"))]
+    Network,
+    #[cfg(not(feature = "store"))]
+    Lifecycle,
     Startup,
     ChangeStartup(crate::startup::Change),
     Tuning,
@@ -279,6 +283,10 @@ impl Job {
             Self::RepairAll { .. } => "Tout corriger",
             Self::Protection => "État de la protection",
             Self::Registry => "Audit du registre",
+            #[cfg(not(feature = "store"))]
+            Self::Network => "Liaisons réseau locales",
+            #[cfg(not(feature = "store"))]
+            Self::Lifecycle => "Prise en charge de Windows",
             Self::Startup => "Analyse du démarrage",
             Self::ChangeStartup(c) if c.restore => "Restaurer au démarrage",
             Self::ChangeStartup(_) => "Désactiver au démarrage",

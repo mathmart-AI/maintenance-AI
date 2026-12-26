@@ -90,3 +90,9 @@ jobs:
           if ((Test-Path $key) -or (Test-Path (Join-Path $dir 'fixture.txt'))) { throw 'Fixture removal failed' }
       - name: Déplacement et corbeille sur fichier témoin de la VM
         run: cargo test --locked windows::storage::change::tests::live_file_actions -- --exact --ignored --nocapture
+      - name: Liaisons locales et distinction Windows client / serveur
+        run: |
+          $result = cargo test --locked windows::connectivity::live_links_and_windows -- --exact --ignored --nocapture
+          $code = $LASTEXITCODE
+          $result | Write-Output
+          if ($code -ne 0 -or -not ($result -match 'test result: ok\. 1 passed;')) { throw 'Windows local diagnostics test missing or failed' }
