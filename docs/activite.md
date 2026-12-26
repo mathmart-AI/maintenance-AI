@@ -11,6 +11,8 @@ Ouvrir **Moniteur → Températures et applications**. Le direct ne crée pas de
 
 ## Lire les chiffres
 
+Sur **1 h**, **24 h** ou **7 jours**, le graphique du classement montre en tête de chaque quart d’heure la charge moyenne la plus élevée (ou le plus grand volume pour les E/S). Survolez une tranche pour voir son heure et le nom associé. Cliquez sur celle-ci ou sur **Voir le maximum** pour afficher les applications de ce seul quart d’heure. Le classement général reste pondéré sur la durée observée : le gagnant d’une tranche n’est donc pas nécessairement le premier de la semaine. Une recherche par nom filtre les applications du graphique et du tableau ; elle n’est pas enregistrée. Les températures restent celles du matériel entier.
+
 Sur une période de suivi, **Autour du pic** filtre le classement sur le quart d’heure du maximum de la sonde choisie. Utilisez **Toute la période** pour revenir au bilan. Ce rapprochement ne prouve ni qu’une application tournait à la seconde du pic, ni qu’elle a causé la hausse. Un relevé thermique périmé disparaît du direct après deux minutes, le classement après 45 secondes. Les réponses trop tardives des fournisseurs sont ignorées.
 
 - Seuls les processus accessibles du compte sont mesurés. Plusieurs exécutables de même nom sont regroupés (même s’ils sont dans des dossiers différents). Les programmes très courts, composants système et applications d’autres comptes peuvent manquer. Le temps vu n’indique pas le temps d’utilisation au premier plan.
@@ -27,6 +29,9 @@ Seuls les relevés de suivi sont conservés dans `%LOCALAPPDATA%\SentinelMainten
 
 ## Recette sur PC de test
 
+La limite conserve en priorité les applications en tête pour chacun des quatre indicateurs, pas les premiers noms dans l’ordre alphabétique. En cas de dépassement, les lignes omises rendent les totaux partiels ; une application écartée peut n’être comptée qu’à partir d’un relevé ultérieur.
+
 - Vérifier les changements de tri et le regroupement des processus pendant une activité connue, puis réduire la fenêtre et contrôler la durée avant et après veille. Essayer aussi une navigation pendant un diagnostic.
 - Observer avec et sans fournisseur de capteurs. Vérifier la lisibilité d’une sonde absente et comparer les températures disponibles au même instant. Comparer les définitions de compteurs avant d’interpréter un écart avec le Gestionnaire des tâches.
 - Tester l'arrêt, la réouverture et l'effacement sur des données de test. Vérifier le temps CPU et la mémoire du moniteur en direct puis sur la durée, sur un PC portable et fixe. La simulation de huit jours des tests unitaires ne remplace pas un essai d’une semaine sur machine réelle.
+- Pour la validation Windows manuelle, le test facultatif `monitor::activity::panel::tests::live_background` lit les vrais compteurs sur deux intervalles, vérifie la relecture et efface uniquement ses propres agrégats temporaires. Aucun nom réel n’est imprimé par le test. La rotation de huit jours est aussi simulée sur disque.

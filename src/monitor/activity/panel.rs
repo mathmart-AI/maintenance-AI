@@ -8,6 +8,8 @@ pub enum Action {
     Toggle,
     Period(Period),
     Peak(Option<usize>),
+    Window(i64),
+    Query(String),
     Sort(Sort),
     ShowAll,
     Start,
@@ -53,6 +55,9 @@ pub struct Tracker {
     pub expanded: bool,
     pub period: Period,
     pub peak: Option<usize>,
+    pub selected_slot: Option<i64>,
+    pub query: String,
+    pub leaders: Vec<Option<Leader>>,
     pub sort: Sort,
     pub show_all: bool,
     pub enabled: bool,
@@ -82,7 +87,9 @@ pub struct Tracker {
     last_write: Option<Instant>,
     closing: bool,
     last_slot: Option<i64>,
-    #[cfg(all(windows, not(test)))]
+    #[cfg(test)]
+    test_dir: Option<std::path::PathBuf>,
+    #[cfg(windows)]
     worker: Option<std::sync::mpsc::SyncSender<oneshot::Sender<Option<Snapshot>>>>,
 }
 
@@ -107,23 +114,57 @@ fn now() -> i64 {
     time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
-fn local() -> Option<std::path::PathBuf> {
-    #[cfg(all(windows, not(test)))]
-    {
-        crate::windows::local().ok()
-    }
-    #[cfg(any(not(windows), test))]
-    {
-        None
-    }
-}
-
 impl Tracker {
+    // Resolve the account folder on the file worker, never on the iced thread.
+    // Tests have no access to the user's real history.
+    fn location(&self) -> impl FnOnce() -> Option<std::path::PathBuf> + Send + 'static + use<> {
+        #[cfg(test)]
+        {
+            let dir = self.test_dir.clone();
+            move || dir
+        }
+        #[cfg(all(windows, not(test)))]
+        {
+            || crate::windows::local().ok()
+        }
+        #[cfg(all(not(windows), not(test)))]
+        {
+            || None
+        }
+    }
+
+    #[cfg(windows)]
+    fn native_readers(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.test_dir.is_some()
+        }
+        #[cfg(not(test))]
+        {
+            true
+        }
+    }
     pub fn active(&self) -> bool {
         self.enabled || (self.expanded && self.visible)
     }
     pub fn has_data(&self) -> bool {
         self.incomplete || !self.journal.buckets.is_empty()
+    }
+    pub fn selected_window(&self) -> Option<&Bucket> {
+        self.peak_window()
+            .or_else(|| self.journal.buckets.get(&self.selected_slot?))
+    }
+
+    fn update_leaders(&mut self, utc: i64) {
+        self.leaders = self
+            .journal
+            .leaders(utc, self.period, self.sort, &self.query);
+        if self
+            .selected_slot
+            .is_some_and(|s| !self.leaders.iter().flatten().any(|l| l.start == s))
+        {
+            self.selected_slot = None;
+        }
     }
     pub fn peak_window(&self) -> Option<&Bucket> {
         let h = self.summary.heat.get(self.peak?)?;
@@ -136,7 +177,7 @@ impl Tracker {
         self.loaded && !self.loading && !self.clearing && !self.closing
     }
     fn reset(&mut self) {
-        #[cfg(all(windows, not(test)))]
+        #[cfg(windows)]
         {
             self.worker = None;
         }
@@ -181,6 +222,7 @@ impl Tracker {
         if self.expanded && self.visible {
             self.summary = self.journal.summary(utc, self.period);
             self.trend = self.journal.trend(utc, self.period);
+            self.update_leaders(utc);
             if self.peak_window().is_none() {
                 self.peak = None;
             }
@@ -225,7 +267,7 @@ impl Tracker {
         }
     }
 
-    #[cfg(all(windows, not(test)))]
+    #[cfg(windows)]
     fn processes(&mut self, id: Capture) -> Task<Message> {
         if self.worker.is_none() {
             let (send, receive) =
@@ -265,8 +307,8 @@ impl Tracker {
         if self.enabled && self.last_write.is_none_or(|t| t.elapsed().as_secs() >= 60) {
             tasks.push(self.save());
         }
-        #[cfg(all(windows, not(test)))]
-        {
+        #[cfg(windows)]
+        if self.native_readers() {
             use crate::windows::monitor::activity;
             let seconds = if self.visible && self.expanded { 5 } else { 30 };
             if !self.reading_apps
@@ -307,6 +349,7 @@ impl Tracker {
             .collect::<Vec<_>>();
         self.saving = true;
         self.last_write = Some(Instant::now());
+        let local = self.location();
         run(
             move || {
                 let path = local()?;
@@ -371,6 +414,12 @@ impl Tracker {
                 self.incomplete = !ok;
                 if ok {
                     self.error = None;
+                    self.query.clear();
+                    self.leaders.clear();
+                    self.summary = Bucket::default();
+                    self.trend.clear();
+                    self.selected_slot = None;
+                    self.peak = None;
                     self.journal = Journal::default();
                     self.refresh(utc);
                 } else {
@@ -414,6 +463,7 @@ impl Tracker {
                     if !self.loaded && !self.loading {
                         self.loading = true;
                         self.error = None;
+                        let local = self.location();
                         return Task::batch([
                             self.poll(),
                             run(
@@ -430,15 +480,31 @@ impl Tracker {
             Period(period) => {
                 self.period = period;
                 self.peak = None;
+                self.selected_slot = None;
                 self.refresh(utc);
             }
+            Window(start)
+                if self.period != super::Period::Now
+                    && self.leaders.iter().flatten().any(|v| v.start == start) =>
+            {
+                self.peak = None;
+                self.selected_slot = (self.selected_slot != Some(start)).then_some(start);
+            }
             Peak(index) => {
+                self.selected_slot = None;
                 self.peak = index;
                 if self.peak_window().is_none() {
                     self.peak = None;
                 }
             }
-            Sort(sort) => self.sort = sort,
+            Sort(sort) => {
+                self.sort = sort;
+                self.update_leaders(utc);
+            }
+            Query(q) => {
+                self.query = q.chars().filter(|c| !c.is_control()).take(128).collect();
+                self.update_leaders(utc);
+            }
             ShowAll => self.show_all = !self.show_all,
             Start if self.ready() && !self.enabled && !self.confirming && !self.saving => {
                 self.reset();
@@ -459,9 +525,10 @@ impl Tracker {
                 self.confirming = false;
                 self.clearing = true;
                 self.dirty.clear();
+                let local = self.location();
                 return run(|| archive::clear(&local()?).ok(), |s| Cleared(s.is_some()));
             }
-            Start | Stop | AskClear | ConfirmClear => {}
+            Start | Stop | AskClear | ConfirmClear | Window(_) => {}
         }
         Task::none()
     }
@@ -471,6 +538,72 @@ impl Tracker {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "Two real background intervals; aggregates only inside a temporary test directory."]
+    fn live_background() {
+        use iced::futures::{StreamExt, executor::block_on};
+        use iced_test::runtime::{Action as Runtime, task::into_stream};
+        fn deliver(t: &mut Tracker, task: Task<Message>) {
+            if let Some(mut actions) = into_stream(task) {
+                while let Some(action) = block_on(actions.next()) {
+                    let Runtime::Output(Message::Monitor(Event::Activity(event))) = action else {
+                        panic!("Unexpected background action");
+                    };
+                    let next = t.update(event, true);
+                    deliver(t, next);
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = Tracker {
+            test_dir: Some(dir.path().into()),
+            visible: true,
+            expanded: true,
+            loaded: true,
+            ..Default::default()
+        };
+        let task = t.update(Action::Start, true);
+        deliver(&mut t, task);
+        assert!(t.enabled && t.baseline.is_some());
+        let task = t.sync(false, false);
+        deliver(&mut t, task);
+        for _ in 0..2 {
+            std::thread::sleep(Duration::from_secs(31));
+            let task = t.sync(false, true);
+            deliver(&mut t, task);
+            assert!(t.active() && !t.visible && !t.failed);
+            assert!(t.live.elapsed_ms >= 30_000);
+        }
+        let task = t.update(Action::Stop, true);
+        deliver(&mut t, task);
+        assert!(!t.enabled && !t.saving && t.error.is_none());
+        let archive = archive::load(dir.path(), now()).unwrap();
+        assert!(!archive.incomplete);
+        let saved = archive.journal.summary(now(), Period::Week);
+        assert!(saved.elapsed_ms >= 60_000);
+        assert!(saved.apps.values().any(|a| a.cpu_ms > 0 && a.ram_peak > 0));
+        println!(
+            "Background verified: {} ms observed; {} groups recovered from disk; no names or identifiers logged.",
+            saved.elapsed_ms,
+            saved.apps.len()
+        );
+        let task = t.update(Action::AskClear, true);
+        deliver(&mut t, task);
+        let task = t.update(Action::ConfirmClear, true);
+        deliver(&mut t, task);
+        assert!(
+            !t.has_data()
+                && archive::load(dir.path(), now())
+                    .unwrap()
+                    .journal
+                    .buckets
+                    .is_empty()
+        );
+    }
+
     const BASE: i64 = 1_800_000_000;
     fn counters() -> Option<Arc<Snapshot>> {
         Some(Arc::new(Snapshot {
@@ -602,6 +735,58 @@ mod tests {
         let _ = t.update(Action::Peak(Some(0)), true);
         let _ = t.update(Action::Period(Period::Hour), true);
         assert!(t.peak.is_none());
+    }
+
+    #[test]
+    fn select_a_quarter_without_a_thermometer_and_filter_by_application() {
+        let utc = now() - SLOT;
+        let mut t = Tracker {
+            loaded: true,
+            expanded: true,
+            visible: true,
+            period: Period::Day,
+            ..Default::default()
+        };
+        for (time, name, cpu, gpu) in [
+            (utc, "Mixage.exe", 10., 51.),
+            (utc - SLOT, "jeu.exe", 55., 2.),
+        ] {
+            t.journal.current_at(time, utc).observe(
+                &Sample {
+                    apps: BTreeMap::from([(
+                        name.to_lowercase(),
+                        Reading {
+                            name: name.into(),
+                            cpu: Some(cpu),
+                            gpu: Some(gpu),
+                            ..Default::default()
+                        },
+                    )]),
+                    elapsed_ms: 30_000,
+                    ..Default::default()
+                },
+                time,
+            );
+        }
+        t.refresh(utc);
+        assert_eq!(t.leaders.iter().flatten().count(), 2);
+        assert_eq!(t.leaders.iter().flatten().next().unwrap().value, 55.);
+        let _ = t.update(Action::Window(slot(utc) - SLOT), true);
+        assert_eq!(t.rows()[0].name, "jeu.exe");
+        assert_eq!(t.rows()[0].cpu, Some(55.));
+        let _ = t.update(Action::Sort(Sort::Gpu), true);
+        assert_eq!(t.rows()[0].gpu, Some(2.));
+        let _ = t.update(Action::Query("  MIXAGE ".into()), true);
+        assert!(t.selected_slot.is_none());
+        assert_eq!(t.leaders.iter().flatten().count(), 1);
+        assert_eq!(t.rows().len(), 1);
+        assert_eq!(t.rows()[0].gpu, Some(25.5));
+        let _ = t.update(Action::Window(slot(utc)), true);
+        assert_eq!(t.rows()[0].gpu, Some(51.));
+        let _ = t.update(Action::Period(Period::Now), true);
+        assert!(t.leaders.is_empty() && t.selected_window().is_none());
+        let _ = t.update(Action::Cleared(true), false);
+        assert!(t.query.is_empty() && t.summary.apps.is_empty() && !t.has_data());
     }
 
     #[test]

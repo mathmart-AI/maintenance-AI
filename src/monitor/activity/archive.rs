@@ -12,6 +12,42 @@ const LIMIT: u64 = 128 * 1024;
 const FOLDER: &str = "Activite-v1";
 const MAX_FILES: usize = (WEEK / SLOT) as usize;
 
+// Each executable name is stored only once. The second, lowercase form is
+// an in-memory lookup index. Older development builds wrote both strings.
+pub(super) mod apps {
+    use super::*;
+    use serde::{Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(
+        apps: &BTreeMap<String, Totals>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        s.collect_seq(apps.values())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<BTreeMap<String, Totals>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Data {
+            List(Vec<Totals>),
+            Previous(BTreeMap<String, Totals>),
+        }
+        let items = match Data::deserialize(d)? {
+            Data::Previous(old) => return Ok(old),
+            Data::List(items) => items,
+        };
+        let mut apps = BTreeMap::new();
+        for item in items {
+            if apps.len() >= MAX_APPS || apps.insert(item.name.to_lowercase(), item).is_some() {
+                return Err(D::Error::custom("Liste d’applications incohérente"));
+            }
+        }
+        Ok(apps)
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Loaded {
     pub journal: Journal,
@@ -196,6 +232,109 @@ mod tests {
         );
         b
     }
+    #[test]
+    fn largest_names_fit_once_and_all_four_leaders_survive_crowding() {
+        let mut sample = Sample {
+            elapsed_ms: 90_000,
+            ..Default::default()
+        };
+        for i in 0..MAX_APPS + 4 {
+            let name = format!("{i:04}{}.exe", "s".repeat(120));
+            let score = |n| {
+                if i == n {
+                    98.12345678901234
+                } else {
+                    0.000123456789
+                }
+            };
+            sample.apps.insert(
+                name.clone(),
+                Reading {
+                    name,
+                    cpu: Some(score(MAX_APPS)),
+                    gpu: Some(score(MAX_APPS + 1)),
+                    ram: Some(if i == MAX_APPS + 2 {
+                        u64::MAX
+                    } else {
+                        u64::MAX / 2
+                    }),
+                    io: Some(if i == MAX_APPS + 3 {
+                        u64::MAX
+                    } else {
+                        u64::MAX / 2
+                    }),
+                    instances: 1,
+                },
+            );
+        }
+        let mut b = record();
+        b.observe(&sample, T);
+        assert!(b.limited && sane(&b));
+        assert_eq!(b.apps.len(), MAX_APPS);
+        for i in MAX_APPS..MAX_APPS + 4 {
+            assert!(b.apps.keys().any(|key| key.starts_with(&format!("{i:04}"))));
+        }
+        let json = serde_json::to_string(&b).unwrap();
+        assert!(json.len() <= LIMIT as usize, "{} bytes", json.len());
+        assert_eq!(json.matches(".exe").count(), MAX_APPS);
+        let restored: Bucket = serde_json::from_str(&json).unwrap();
+        assert!(sane(&restored));
+        assert_eq!(restored.apps.len(), MAX_APPS);
+        let mut previous = serde_json::to_value(&b).unwrap();
+        previous["apps"] = serde_json::to_value(&b.apps).unwrap();
+        assert!(sane(&serde_json::from_value(previous).unwrap()));
+    }
+
+    #[test]
+    fn persisted_week_rotates_through_reopen_and_expires_without_a_running_app() {
+        let local = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let base = &local.path().canonicalize().unwrap();
+        #[cfg(not(unix))]
+        let base = local.path();
+        for i in 0..8 * 96 {
+            let t = T + i * SLOT;
+            let mut b = Bucket::new(t);
+            b.temperatures(
+                Temperatures {
+                    cpu: Some(if i < 96 { 99. } else { 63. }),
+                    ..Default::default()
+                },
+                t,
+            );
+            let reading = Reading {
+                name: "rendu.exe".into(),
+                cpu: Some(50.),
+                gpu: Some(25.),
+                io: Some(30),
+                ram: Some(120_000_000),
+                instances: 1,
+            };
+            b.observe(
+                &Sample {
+                    apps: BTreeMap::from([("rendu.exe".into(), reading)]),
+                    elapsed_ms: 30_000,
+                    limited: false,
+                },
+                t,
+            );
+            save(base, &b).unwrap();
+        }
+        let dir = folder(base, false).unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), MAX_FILES);
+        let end = T + 8 * 86400 - 1;
+        let loaded = load(base, end).unwrap();
+        assert!(!loaded.incomplete);
+        assert_eq!(loaded.journal.buckets.len(), MAX_FILES);
+        let week = loaded.journal.summary(end, Period::Week);
+        assert_eq!(week.heat[0].peak, 63.);
+        assert_eq!(week.heat[0].count, 672);
+        assert_eq!(week.apps["rendu.exe"].io, Some(672 * 30));
+        assert_eq!(week.apps["rendu.exe"].gpu_ms, 672 * 30_000);
+        assert!(load(base, end + WEEK).unwrap().journal.buckets.is_empty());
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+    }
+
     #[test]
     fn ring_round_trip_and_clear_preserves_unrelated_files() {
         let local = tempfile::tempdir().unwrap();

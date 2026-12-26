@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const WEEK: i64 = 7 * 86400;
-const SLOT: i64 = 900;
+pub const SLOT: i64 = 900;
 const MAX_APPS: usize = 256;
+const MAX_SUMMARY: usize = 2048;
 const MAX_GAP_MS: u64 = 90_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -233,6 +234,18 @@ pub struct Totals {
 }
 
 impl Totals {
+    fn by(&self, sort: Sort, ms: u64) -> Option<f64> {
+        if ms == 0 {
+            return None;
+        }
+        match sort {
+            Sort::Cpu => (self.cpu_ms > 0).then(|| self.cpu_area / ms as f64),
+            Sort::Gpu => (self.gpu_ms > 0).then(|| self.gpu_area / ms as f64),
+            Sort::Ram => (self.ram_ms > 0).then(|| self.ram_area / ms as f64),
+            Sort::Io => self.io.map(|n| n as f64),
+        }
+    }
+
     fn observe(&mut self, r: &Reading, ms: u64) {
         if let Some(cpu) = r.cpu {
             self.cpu_ms += ms;
@@ -278,6 +291,7 @@ pub struct Bucket {
     pub elapsed_ms: u64,
     pub limited: bool,
     pub heat: [Heat; 3],
+    #[serde(with = "archive::apps")]
     pub apps: BTreeMap<String, Totals>,
 }
 
@@ -298,10 +312,6 @@ impl Bucket {
         self.elapsed_ms += data.elapsed_ms;
         self.limited |= data.limited;
         for (key, r) in &data.apps {
-            if self.apps.len() >= MAX_APPS && !self.apps.contains_key(key) {
-                self.limited = true;
-                continue;
-            }
             self.apps
                 .entry(key.clone())
                 .or_insert_with(|| Totals {
@@ -310,6 +320,41 @@ impl Bucket {
                 })
                 .observe(r, data.elapsed_ms);
         }
+        self.limit(MAX_APPS);
+    }
+
+    // Keep the leaders of every metric instead of silently favouring names
+    // near the beginning of the alphabet. Only sort when a bound is exceeded.
+    fn limit(&mut self, max: usize) {
+        if self.apps.len() <= max {
+            return;
+        }
+        self.limited = true;
+        let mut ranks = vec![usize::MAX; self.apps.len()];
+        let mut order: Vec<_> = self.apps.values().enumerate().collect();
+        let metrics: [fn(&Totals) -> f64; 4] = [
+            |t| t.cpu_area,
+            |t| t.gpu_area,
+            |t| t.ram_area,
+            |t| t.io.unwrap_or(0) as f64,
+        ];
+        for value in metrics {
+            order.sort_unstable_by(|(ai, a), (bi, b)| {
+                value(b).total_cmp(&value(a)).then(ai.cmp(bi))
+            });
+            for (rank, (i, t)) in order.iter().enumerate() {
+                if value(t) > 0. {
+                    ranks[*i] = ranks[*i].min(rank);
+                }
+            }
+        }
+        order.sort_unstable_by_key(|(i, _)| (ranks[*i], *i));
+        let mut keep = vec![false; ranks.len()];
+        for (i, _) in order.into_iter().take(max) {
+            keep[i] = true;
+        }
+        let mut keep = keep.into_iter();
+        self.apps.retain(|_, _| keep.next().unwrap_or(false));
     }
 
     pub fn temperatures(&mut self, sensors: Temperatures, utc: i64) {
@@ -332,10 +377,6 @@ impl Bucket {
             target.merge(sample);
         }
         for (key, app) in &other.apps {
-            if self.apps.len() >= 2048 && !self.apps.contains_key(key) {
-                self.limited = true;
-                continue;
-            }
             self.apps
                 .entry(key.clone())
                 .or_insert_with(|| Totals {
@@ -343,6 +384,9 @@ impl Bucket {
                     ..Default::default()
                 })
                 .merge(app);
+        }
+        if self.apps.len() > MAX_SUMMARY * 2 {
+            self.limit(MAX_SUMMARY);
         }
     }
 }
@@ -356,7 +400,35 @@ pub struct Journal {
     buckets: BTreeMap<i64, Bucket>,
 }
 
+#[derive(Debug)]
+pub struct Leader {
+    pub start: i64,
+    pub app: String,
+    pub value: f64,
+}
+
 impl Journal {
+    fn leaders(&self, now: i64, period: Period, sort: Sort, filter: &str) -> Vec<Option<Leader>> {
+        let query = filter.trim().to_lowercase();
+        (0..period.seconds() / SLOT)
+            .rev()
+            .map(|n| {
+                let start = slot(now) - n * SLOT;
+                let b = self.buckets.get(&start).filter(|b| b.last <= now)?;
+                let (app, value) = b
+                    .apps
+                    .iter()
+                    .filter(|(k, _)| query.is_empty() || k.contains(&query))
+                    .filter_map(|(_, a)| Some((a, a.by(sort, b.elapsed_ms)?)))
+                    .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.name.cmp(&a.0.name)))?;
+                Some(Leader {
+                    start,
+                    app: app.name.clone(),
+                    value,
+                })
+            })
+            .collect()
+    }
     fn prune(&mut self, now: i64) {
         self.buckets
             .retain(|start, b| *start > now - WEEK && b.last <= now);
@@ -385,6 +457,7 @@ impl Journal {
         {
             result.merge(b);
         }
+        result.limit(MAX_SUMMARY);
         result
     }
 
@@ -454,7 +527,7 @@ impl Tracker {
                 })
                 .collect()
         } else {
-            let bucket = self.peak_window().unwrap_or(&self.summary);
+            let bucket = self.selected_window().unwrap_or(&self.summary);
             let ms = bucket.elapsed_ms as f64;
             bucket
                 .apps
@@ -473,6 +546,10 @@ impl Tracker {
                 })
                 .collect()
         };
+        let query = self.query.trim().to_lowercase();
+        if !query.is_empty() {
+            rows.retain(|row| row.name.to_lowercase().contains(&query));
+        }
         rows.sort_by(|a, b| {
             b.value(self.sort)
                 .total_cmp(&a.value(self.sort))

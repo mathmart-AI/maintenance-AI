@@ -298,25 +298,70 @@ fn activity_board_renders_and_switches_periods() {
     t.enabled = true;
     t.period = Period::Week;
     let output = std::env::var_os("SENTINEL_UI_TEST_DIR").map(std::path::PathBuf::from);
-    for (w, h) in [(880, 580), (1150, 1150)] {
+    let mut week = Journal::default();
+    for i in 0..672 {
+        let current = START + i * SLOT;
+        if !(20..=88).contains(&(i % 96)) {
+            continue;
+        }
+        let load = (i as f64 / 4.).sin().abs();
+        let gaming = i % 96 > 70;
+        let mut b = Bucket::new(current);
+        let mut apps = BTreeMap::new();
+        for (name, enabled, cpu, gpu, ram, io) in [
+            ("jeu.exe", gaming, 59., 95., 4860, 600),
+            ("navigateur.exe", true, 16., 8., 1400, 175),
+            ("capture.exe", gaming, 32., 48., 1800, 6800),
+            ("musique.exe", true, 4., 1., 310, 58),
+            ("synchronisation.exe", true, 7., 0., 98, 110),
+        ] {
+            if !enabled {
+                continue;
+            }
+            apps.insert(
+                name.to_string(),
+                Reading {
+                    name: name.into(),
+                    instances: 1,
+                    cpu: Some(load * cpu),
+                    gpu: Some(load * gpu),
+                    ram: Some(ram * 1_048_576),
+                    io: Some(io * 1024 * 1024),
+                },
+            );
+        }
+        b.observe(
+            &Sample {
+                apps,
+                elapsed_ms: SLOT as u64 * 1000,
+                limited: false,
+            },
+            current + SLOT - 1,
+        );
+        b.temperatures(
+            Temperatures {
+                cpu: Some(if gaming { 66. } else { 46. } + load * 14.),
+                gpu: Some(if gaming { 55. } else { 36. } + load * 17.),
+                disk: None,
+            },
+            current,
+        );
+        week.buckets.insert(current, b);
+    }
+    let end = START + WEEK - 1;
+    for (w, h) in [(880, 580), (1150, 1530)] {
         let t = &mut app.monitor.activity;
-        t.summary = record(START, 5000, 68.5, 4_600_000_000, 4_289_000_000);
-        t.trend = (0..672)
-            .map(|i| {
-                if (i / 12) % 3 == 1 {
-                    return [None; 3];
-                }
-                let delta = (i as f64 / 8.).sin() * 9.;
-                [Some(61. + delta), Some(51. - delta * 0.8), None]
-            })
-            .collect();
+        t.summary = week.summary(end, Period::Week);
+        t.trend = week.trend(end, Period::Week);
+        t.leaders = week.leaders(end, Period::Week, Sort::Cpu, "");
         let mut sim = iced_test::Simulator::with_size(
             iced::Settings::default(),
             iced::Size::new(w as f32, h as f32),
             app.view(),
         );
         sim.find("Suivi 7 j actif").unwrap();
-        sim.find("70,0 °C").unwrap();
+        sim.find("Voir le maximum").unwrap();
+        sim.find("navigateur.exe").unwrap();
         sim.find("Indisponible").unwrap();
         if let Some(dir) = &output {
             for dark in [true, false] {

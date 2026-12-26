@@ -1,7 +1,7 @@
 use super::*;
 use crate::monitor::{
     Event,
-    activity::{Action, Heat, Period, Row, Sort, Tracker},
+    activity::{Action, Heat, Leader, Period, Row, SLOT, Sort, Tracker},
 };
 use iced::widget::column;
 
@@ -152,12 +152,50 @@ fn ranking(t: &Tracker, live: bool) -> View<'_> {
     ] {
         bar = bar.push(action(name, Some(msg(Action::Sort(sort))), sort == t.sort));
     }
-    let mut rows = column![].spacing(12);
-    let window = t.peak_window();
+    let mut filter = row![
+        text_input("Rechercher une application…", &t.query)
+            .on_input(|s| msg(Action::Query(s)))
+            .size(15)
+            .padding(9)
+    ]
+    .spacing(8)
+    .align_y(Center);
+    if !t.query.is_empty() {
+        filter = filter.push(light("Réinitialiser", msg(Action::Query(String::new()))));
+    }
+    let mut rows = column![bar, filter].spacing(10);
+    let window = t.selected_window();
+    if !live
+        && let Some(maximum) = t
+            .leaders
+            .iter()
+            .flatten()
+            .max_by(|a, b| a.value.total_cmp(&b.value))
+    {
+        let title = match t.sort {
+            Sort::Cpu => "CPU moyen",
+            Sort::Gpu => "GPU moyen",
+            Sort::Ram => "RAM moyenne",
+            Sort::Io => "E/S cumulées",
+        };
+        let focus = window.map(|b| b.start);
+        let graph = ActivityGraph {
+            leaders: &t.leaders,
+            sort: t.sort,
+            focus,
+            top: maximum.value,
+        };
+        rows=rows.push(row![label(format!("En tête par quart d’heure · {title}")),space::horizontal(),
+            action("Voir le maximum",Some(msg(Action::Window(maximum.start))),focus==Some(maximum.start))]
+            .align_y(Center))
+            .push(canvas::Canvas::new(graph).width(Fill).height(78))
+            .push(note(format!("Maximum : {} · {} · {}. Survolez puis cliquez sur une tranche pour voir son classement.",
+                maximum.app,activity_value(t.sort,maximum.value),when(maximum.start))));
+    }
     if let Some(b) = window {
         rows = rows.push(label(format!(
-            "Applications du créneau du pic · {} → {}",
-            when(b.start), when(b.start + 900)
+            "Applications du créneau · {} → {}",
+            when(b.start), when(b.start + SLOT)
         )))
         .push(note(format!(
             "Temps observé : {} sur 15 min. Une présence dans ce créneau ne prouve pas l’origine du pic.",
@@ -165,10 +203,11 @@ fn ranking(t: &Tracker, live: bool) -> View<'_> {
         )))
         .push(light("Toute la période", msg(Action::Peak(None))));
     }
-    rows = rows.push(bar);
     let list = t.rows();
     if list.is_empty() {
-        let reason = if window.is_some() {
+        let reason = if !t.query.trim().is_empty() {
+            "Aucune application ne correspond à la recherche pour cette période."
+        } else if window.is_some() {
             "Pas de mesure des applications dans ce créneau."
         } else if !live {
             "Aucune mesure sur cette période. Activez le suivi puis attendez deux relevés."
@@ -418,6 +457,164 @@ impl canvas::Program<Message> for TemperatureTrend<'_> {
         }
         if let Some(p) = previous {
             frame.fill(&Path::circle(p, 2.4), tone);
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+fn activity_value(sort: Sort, value: f64) -> String {
+    match sort {
+        Sort::Cpu | Sort::Gpu => percent(Some(value)),
+        Sort::Ram | Sort::Io => bytes(value.round() as u64),
+    }
+}
+
+struct ActivityGraph<'a> {
+    leaders: &'a [Option<Leader>],
+    sort: Sort,
+    focus: Option<i64>,
+    top: f64,
+}
+
+impl ActivityGraph<'_> {
+    fn under(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<usize> {
+        let pos = cursor.position_in(bounds)?;
+        let len = self.leaders.len();
+        if bounds.width <= 0. || len == 0 {
+            return None;
+        }
+        Some(((pos.x / bounds.width * len as f32) as usize).min(len - 1))
+    }
+}
+
+impl canvas::Program<Message> for ActivityGraph<'_> {
+    type State = bool;
+    fn update(
+        &self,
+        hovered: &mut bool,
+        event: &canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        let index = self.under(bounds, cursor);
+        match event {
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft) => {
+                let previous = *hovered;
+                *hovered = index.is_some();
+                (*hovered || previous).then(canvas::Action::request_redraw)
+            }
+            canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let leader = self.leaders[index?].as_ref()?;
+                Some(canvas::Action::publish(msg(Action::Window(leader.start))).and_capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _: &bool,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if self
+            .under(bounds, cursor)
+            .is_some_and(|i| self.leaders[i].is_some())
+        {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+
+    fn draw(
+        &self,
+        _: &bool,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let w = bounds.width;
+        let h = (bounds.height - 4.).max(1.);
+        let step = w / self.leaders.len().max(1) as f32;
+        let hover = self.under(bounds, cursor);
+        for y in [2., 2. + h * 0.5, 2. + h] {
+            frame.stroke(
+                &Path::line(Point::new(0., y), Point::new(w, y)),
+                Stroke::default().with_color(LINE.get(theme)),
+            );
+        }
+        let ceiling = match self.sort {
+            Sort::Cpu | Sort::Gpu => 100.,
+            _ => self.top.max(1.),
+        };
+        for (i, leader) in self.leaders.iter().enumerate() {
+            let Some(l) = leader else {
+                continue;
+            };
+            let focused = Some(l.start) == self.focus;
+            let color = if hover == Some(i) {
+                INK
+            } else if focused {
+                WARM
+            } else {
+                TEAL
+            };
+            let height = (h * (l.value / ceiling).clamp(0., 1.) as f32).max(1.);
+            let left = i as f32 * step;
+            let width = if step > 5. { step - 2. } else { step };
+            frame.fill_rectangle(
+                Point::new(left, h + 2. - height),
+                iced::Size::new(width, height),
+                color.get(theme),
+            );
+            if focused || hover == Some(i) {
+                let x = left + width / 2.;
+                frame.stroke(
+                    &Path::line(Point::new(x, 2.), Point::new(x, h + 2.)),
+                    Stroke::default()
+                        .with_width(2.)
+                        .with_color(color.get(theme)),
+                );
+            }
+        }
+        if let Some(i) = hover {
+            let txt = self.leaders[i].as_ref().map_or_else(
+                || "Aucun relevé".into(),
+                |l| {
+                    let mut name = l.app.chars().take(24).collect::<String>();
+                    if name.len() < l.app.len() {
+                        name.push('…');
+                    }
+                    format!(
+                        "{} · {} · {}",
+                        when(l.start),
+                        name,
+                        activity_value(self.sort, l.value)
+                    )
+                },
+            );
+            let bar = 400f32.min(w);
+            let left = if i < self.leaders.len() / 2 {
+                w - bar
+            } else {
+                0.
+            };
+            frame.fill_rectangle(
+                Point::new(left, 0.),
+                iced::Size::new(bar, 23.),
+                INK.get(theme),
+            );
+            frame.fill_text(canvas::Text {
+                content: txt,
+                position: Point::new(left + 5., 3.),
+                size: 12.into(),
+                font: BODY,
+                color: PAPER.get(theme),
+                ..Default::default()
+            });
         }
         vec![frame.into_geometry()]
     }
