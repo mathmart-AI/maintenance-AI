@@ -158,6 +158,8 @@ Ouvrez **Démarrage → Actualiser** pour consulter les lancements [Run et RunOn
 
 ## Optimisation et entretien
 
+En développement pour l’édition GitHub 6.3 : **Profils → [Centre de restauration](docs/restauration.md)** regroupe les sauvegardes compatibles du compte (profil, Explorateur et démarrage), avec aperçu et confirmation séparés. Il ne remplace pas un point de restauration Windows.
+
 Dans **Profils**, **Actualiser les profils** actualise aussi la charge mémoire, les cinq premiers groupes de processus par nom et les entrées de démarrage. La mémoire partagée peut apparaître plusieurs fois. Sentinel ne ferme pas ces programmes et ne désactive pas automatiquement leur lancement.
 
 | Profil | Changements demandés |

@@ -404,6 +404,16 @@ pub fn execute_with_holds(
             ));
             inventory::tuning(&mut out);
         }
+        #[cfg(not(feature = "store"))]
+        Job::ReadBackups => {
+            progress("Lecture des sauvegardes de profil et de préférences".into());
+            registry::preferences(&mut out);
+            match optimization::WindowsProfile.inspect() {
+                Ok(env) => out.environment = Some(env),
+                Err(e) => out.error("Profil non vérifiable", e),
+            }
+            startup::inspect(&mut out, progress);
+        }
         Job::ReadProfiles | Job::GameWindows => {
             registry::preferences(&mut out);
             let env = optimization::WindowsProfile.inspect()?;
@@ -433,8 +443,16 @@ pub fn execute_with_holds(
             registry::preferences(&mut out);
             let mut backend = optimization::WindowsProfile;
             profiles::apply(&mut backend, plan)?;
+            let after = backend.inspect()?;
+            if after.current != plan.target
+                || (plan.profile == profiles::Profile::Restore && after.backup.is_some())
+            {
+                return Err(
+                    "État final non confirmé. Actualisez le centre de restauration.".into(),
+                );
+            }
             out.push(Level::Ok,plan.profile.name(), "Les réglages ont été relus et vérifiés. Relancez vos jeux pour prendre en compte les changements.");
-            out.environment = Some(backend.inspect()?);
+            out.environment = Some(after);
             inventory::profile_overview(&mut out);
         }
         Job::Admin(task) => return elevation::run(task, progress),
