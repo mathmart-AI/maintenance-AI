@@ -1,7 +1,7 @@
 use super::*;
 use crate::monitor::{
     Event,
-    activity::{Action, Heat, Leader, Period, Row, SLOT, Sort, Tracker},
+    activity::{Action, Basis, Heat, Leader, Period, Row, SLOT, Sort, Tracker},
 };
 use iced::widget::column;
 
@@ -105,11 +105,20 @@ fn number(s: String, peak: Option<String>, width: f32) -> View<'static> {
 
 fn app_row(item: &Row<'_>, live: bool, rank: usize) -> View<'static> {
     let mut title = column![
-        text(item.name.to_owned())
-            .size(15)
-            .font(MEDIUM)
-            .style(INK.text())
-            .wrapping(text::Wrapping::Glyph)
+        button(
+            text(item.name.to_owned())
+                .size(15)
+                .font(MEDIUM)
+                .wrapping(text::Wrapping::Glyph)
+        )
+        .padding([2, 0])
+        .style(|theme, status| button::Style {
+            text_color: TEAL.get(theme),
+            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                .then(|| HIGHLIGHT.get(theme).into()),
+            ..Default::default()
+        })
+        .on_press(msg(Action::Focus(item.name.to_owned())))
     ]
     .spacing(2);
     if !live {
@@ -163,7 +172,36 @@ fn ranking(t: &Tracker, live: bool) -> View<'_> {
     if !t.query.is_empty() {
         filter = filter.push(light("Réinitialiser", msg(Action::Query(String::new()))));
     }
-    let mut rows = column![bar, filter].spacing(10);
+    let mut rows = column![bar].spacing(10);
+    if !live {
+        rows = rows.push(
+            row![
+                label("Moyennes"),
+                action(
+                    "Sur la période",
+                    Some(msg(Action::Basis(Basis::Period))),
+                    t.basis == Basis::Period
+                ),
+                action(
+                    "Pendant l’exécution",
+                    Some(msg(Action::Basis(Basis::Present))),
+                    t.basis == Basis::Present
+                ),
+            ]
+            .spacing(6)
+            .align_y(Center),
+        );
+        rows = rows.push(note(match t.basis {
+            Basis::Period => "Impact moyen sur toute la durée observée, absences comprises. Les E/S restent cumulées.",
+            Basis::Present => "Charge moyenne sur les seuls intervalles mesurés pour chaque application et chaque indicateur. Les E/S restent cumulées.",
+        }));
+    }
+    rows = rows.push(filter);
+    if t.exact {
+        rows = rows.push(note("Nom exact sélectionné. Réinitialisez la recherche pour revenir à toutes les applications."));
+    } else {
+        rows = rows.push(note("Cliquez sur le nom d’une application pour l’isoler."));
+    }
     let window = t.selected_window();
     if !live
         && let Some(maximum) = t
@@ -185,7 +223,12 @@ fn ranking(t: &Tracker, live: bool) -> View<'_> {
             focus,
             top: maximum.value,
         };
-        rows=rows.push(row![label(format!("En tête par quart d’heure · {title}")),space::horizontal(),
+        let scope = if t.exact {
+            "Par quart d’heure"
+        } else {
+            "En tête par quart d’heure"
+        };
+        rows=rows.push(row![label(format!("{scope} · {title}")),space::horizontal(),
             action("Voir le maximum",Some(msg(Action::Window(maximum.start))),focus==Some(maximum.start))]
             .align_y(Center))
             .push(canvas::Canvas::new(graph).width(Fill).height(78))
@@ -253,7 +296,7 @@ fn ranking(t: &Tracker, live: bool) -> View<'_> {
             "CPU et débits entre deux relevés. Un tiret indique une valeur inconnue.",
         ));
     } else {
-        rows=rows.push(note("Moyennes sur le temps observé, périodes d’absence comprises. Pics sur un relevé. « Vu » estime la durée de présence, pas le temps passé devant l’application."));
+        rows=rows.push(note("Pics sur un relevé. « Vu » estime la durée de présence, pas le temps passé devant l’application."));
     }
     card(rows.push(note("Processus du compte regroupés par nom. GPU : moteur le plus sollicité. RAM résidente, pages partagées possibles. Les E/S incluent fichiers, réseau et périphériques. Ce ne sont pas des watts.")))
 }

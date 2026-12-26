@@ -52,6 +52,15 @@ pub enum Sort {
     Io,
 }
 
+/// Keep the total impact and the intensity while running distinct. Samples
+/// missing a particular metric are never counted as observations of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Basis {
+    #[default]
+    Period,
+    Present,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ProcessId {
     pub pid: u32,
@@ -234,14 +243,18 @@ pub struct Totals {
 }
 
 impl Totals {
-    fn by(&self, sort: Sort, ms: u64) -> Option<f64> {
+    fn by(&self, sort: Sort, ms: u64, basis: Basis) -> Option<f64> {
         if ms == 0 {
             return None;
         }
+        let average = |area: f64, seen: u64| {
+            let divisor = if basis == Basis::Present { seen } else { ms };
+            (seen > 0).then(|| area / divisor as f64)
+        };
         match sort {
-            Sort::Cpu => (self.cpu_ms > 0).then(|| self.cpu_area / ms as f64),
-            Sort::Gpu => (self.gpu_ms > 0).then(|| self.gpu_area / ms as f64),
-            Sort::Ram => (self.ram_ms > 0).then(|| self.ram_area / ms as f64),
+            Sort::Cpu => average(self.cpu_area, self.cpu_ms),
+            Sort::Gpu => average(self.gpu_area, self.gpu_ms),
+            Sort::Ram => average(self.ram_area, self.ram_ms),
             Sort::Io => self.io.map(|n| n as f64),
         }
     }
@@ -408,18 +421,34 @@ pub struct Leader {
 }
 
 impl Journal {
-    fn leaders(&self, now: i64, period: Period, sort: Sort, filter: &str) -> Vec<Option<Leader>> {
+    fn leaders(
+        &self,
+        now: i64,
+        period: Period,
+        sort: Sort,
+        basis: Basis,
+        filter: &str,
+        exact: bool,
+    ) -> Vec<Option<Leader>> {
         let query = filter.trim().to_lowercase();
         (0..period.seconds() / SLOT)
             .rev()
             .map(|n| {
                 let start = slot(now) - n * SLOT;
                 let b = self.buckets.get(&start).filter(|b| b.last <= now)?;
+                if exact {
+                    let app = b.apps.get(&query)?;
+                    return Some(Leader {
+                        start,
+                        app: app.name.clone(),
+                        value: app.by(sort, b.elapsed_ms, basis)?,
+                    });
+                }
                 let (app, value) = b
                     .apps
                     .iter()
                     .filter(|(k, _)| query.is_empty() || k.contains(&query))
-                    .filter_map(|(_, a)| Some((a, a.by(sort, b.elapsed_ms)?)))
+                    .filter_map(|(_, a)| Some((a, a.by(sort, b.elapsed_ms, basis)?)))
                     .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.name.cmp(&a.0.name)))?;
                 Some(Leader {
                     start,
@@ -528,17 +557,17 @@ impl Tracker {
                 .collect()
         } else {
             let bucket = self.selected_window().unwrap_or(&self.summary);
-            let ms = bucket.elapsed_ms as f64;
+            let ms = bucket.elapsed_ms;
             bucket
                 .apps
                 .values()
                 .map(|r| Row {
                     name: &r.name,
                     instances: 0,
-                    cpu: (r.cpu_ms > 0 && ms > 0.).then(|| r.cpu_area / ms),
-                    gpu: (r.gpu_ms > 0 && ms > 0.).then(|| r.gpu_area / ms),
+                    cpu: r.by(Sort::Cpu, ms, self.basis),
+                    gpu: r.by(Sort::Gpu, ms, self.basis),
                     gpu_peak: (r.gpu_ms > 0).then_some(r.gpu_peak),
-                    ram: (r.ram_ms > 0 && ms > 0.).then(|| (r.ram_area / ms).round() as u64),
+                    ram: r.by(Sort::Ram, ms, self.basis).map(|v| v.round() as u64),
                     io: r.io,
                     cpu_peak: (r.cpu_ms > 0).then_some(r.cpu_peak),
                     ram_peak: (r.ram_ms > 0).then_some(r.ram_peak),
@@ -548,7 +577,13 @@ impl Tracker {
         };
         let query = self.query.trim().to_lowercase();
         if !query.is_empty() {
-            rows.retain(|row| row.name.to_lowercase().contains(&query));
+            rows.retain(|row| {
+                if self.exact {
+                    row.name.to_lowercase() == query
+                } else {
+                    row.name.to_lowercase().contains(&query)
+                }
+            });
         }
         rows.sort_by(|a, b| {
             b.value(self.sort)
