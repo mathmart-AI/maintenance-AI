@@ -142,6 +142,13 @@ jobs:
           $code = $LASTEXITCODE
           $result | Write-Output
           if ($code -ne 0 -or -not ($result -match 'test result: ok\. 1 passed;')) { throw 'Monitor measurement missing or failed' }
+      - name: Suivi d’activité en arrière-plan sur deux intervalles, dossier jetable
+        timeout-minutes: 5
+        run: |
+          $result = cargo test --release --locked monitor::activity::panel::tests::live_background -- --exact --ignored --nocapture --test-threads=1
+          $code = $LASTEXITCODE
+          $result | Write-Output
+          if ($code -ne 0 -or -not ($result -match 'test result: ok\. 1 passed;')) { throw 'Background measurement missing or failed' }
       - name: Installation, réinstallation et désinstallation sur machine jetable
         timeout-minutes: 4
         run: |
