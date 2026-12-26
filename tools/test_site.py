@@ -1,8 +1,10 @@
 """Static website: test the exact public package without any network requests."""
 from html.parser import HTMLParser
 from pathlib import Path
+import re
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.parse import urljoin, urlsplit
 from zipfile import ZipFile
 
@@ -36,6 +38,22 @@ class Links(HTMLParser):
 
 
 class SiteTests(unittest.TestCase):
+    def setUp(self):
+        # A preview must not generate a public page. Exercise the normal
+        # render checks on the corresponding stable fixture as well.
+        if re.fullmatch(r"\d+\.\d+\.\d+-preview\.[1-9]\d*", site.VERSION):
+            with self.assertRaisesRegex(ValueError, "A stable release is required"):
+                site.render()
+            stable = site.VERSION.partition("-")[0]
+            self.enterContext(patch.object(site, "DOWNLOAD", site.DOWNLOAD.replace(site.VERSION, stable)))
+            self.enterContext(patch.object(site, "VERSION", stable))
+
+    def test_preview_cannot_generate_an_archive(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(site, "VERSION", "6.3.0-preview.1"):
+            with self.assertRaisesRegex(ValueError, "A stable release is required"):
+                site.build(Path(tmp))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
     def test_pages_and_assets(self):
         files = site.render()
         pages = {name: Links(content) for name, content in files.items() if name.endswith(".html")}
